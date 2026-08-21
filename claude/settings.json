@@ -8,5 +8,6 @@
   "tui": "fullscreen",
   "theme": "dark-ansi",
   "remoteControlAtStartup": false,
-  "agentPushNotifEnabled": false
+  "agentPushNotifEnabled": false,
+  "leftArrowOpensAgents": false
 }
