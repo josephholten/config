@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# latexpreview - render LaTeX snippets into a growing transcript PDF, viewed in zathura.
+#
+# Two things keep this fast no matter how long the discussion gets:
+#
+#  1. Per-snippet compilation. Each snippet is compiled on its own into a small
+#     PDF and pdfunite stitches the per-snippet PDFs into preview.pdf. Compile
+#     cost is constant in the length of the transcript - appending snippet 80
+#     costs what snippet 1 cost.
+#  2. A precompiled preamble. Re-reading the manuscript preamble on every
+#     snippet dominates the compile (~0.66s for a tikz+biblatex preamble), so
+#     init dumps it to a .fmt with mylatexformat and snippets load it
+#     pre-parsed (~0.23s). pdflatex only; falls back to inlining the preamble
+#     when the dump or its probe fails.
+#
+# zathura watches preview.pdf and reloads in place, keeping the page position;
+# because we only ever append, existing pages never shift.
+
+set -uo pipefail
+
+PROG=${0##*/}
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/claude-latex"
+
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
+info() { printf '%s\n' "$*" >&2; }
+
+# ---------------------------------------------------------------- session dir
+
+# One transcript per working directory, so a project keeps its thread across
+# Claude sessions. `reset` starts a fresh one.
+session_dir() {
+  local cwd slug hash
+  cwd=$(pwd -P)
+  slug=$(basename "$cwd" | tr -c 'A-Za-z0-9._-' '-')
+  hash=$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)
+  printf '%s/%s-%s' "$CACHE_ROOT" "$slug" "$hash"
+}
+
+SD=$(session_dir)
+SNIP="$SD/snippets"
+PDF="$SD/preview.pdf"
+
+get() { cat "$SD/$1" 2>/dev/null; }
+
+# --------------------------------------------------------- manuscript finding
+
+# Pick the .tex most plausibly being discussed: has both \documentclass and
+# \begin{document}, nearest to cwd, most recently modified.
+find_manuscript() {
+  local depth f best=""
+  for depth in 1 2 3; do
+    while IFS= read -r f; do
+      grep -q '\\documentclass' "$f" 2>/dev/null || continue
+      grep -q '\\begin{document}' "$f" 2>/dev/null || continue
+      if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
+    done < <(find . -mindepth "$depth" -maxdepth "$depth" -name '*.tex' \
+                    -not -path './aux/*' -not -path './.git/*' 2>/dev/null)
+    [ -n "$best" ] && { printf '%s\n' "$best"; return 0; }
+  done
+  return 1
+}
+
+GENERIC_PREAMBLE='\documentclass[11pt]{article}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{lmodern}
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{remark}[theorem]{Remark}'
+
+# Everything from the top of the file up to (not including) \begin{document}.
+extract_preamble() { awk '/\\begin\{document\}/{exit} {print}' "$1"; }
+
+# fontspec/unicode-math need a Unicode engine.
+pick_engine() {
+  if grep -Eq '\\usepackage(\[[^]]*\])?\{(fontspec|unicode-math)\}' "$1" \
+     && command -v xelatex >/dev/null; then
+    echo xelatex
+  else
+    echo pdflatex
+  fi
+}
+
+# ------------------------------------------------------------------ compiling
+
+# Write a complete document for BODY_FILE, inlining the preamble only when we
+# have no precompiled format to supply it.
+emit_doc() {
+  local body=$1 out=$2
+  { [ "$(get fmt)" = 1 ] || cat "$SD/preamble.tex"
+    cat "$body"
+  } > "$out"
+}
+
+# Compile $1 (a .tex under $SD) in place, leaving $1's basename .pdf next to it.
+# Errors are trimmed to the lines that identify the problem so a caller can fix
+# the source.
+compile() {
+  local tex=$1 base name engine out rc
+  base=${tex%.tex}; name=$(basename "$base")
+  engine=$(get engine); engine=${engine:-pdflatex}
+
+  local fmtarg=()
+  [ "$(get fmt)" = 1 ] && fmtarg=(-fmt=pre)
+
+  out=$(cd "$SD" && TEXINPUTS="$(get texinputs)" TEXFORMATS="$SD:" \
+        "$engine" -interaction=nonstopmode -halt-on-error \
+                  "${fmtarg[@]}" -output-directory="$SD/aux" "$tex" 2>&1)
+  rc=$?
+  if [ $rc -ne 0 ] || [ ! -f "$SD/aux/$name.pdf" ]; then
+    printf '%s\n' "$out" | grep -A4 -m3 '^!' >&2
+    return 1
+  fi
+  mv "$SD/aux/$name.pdf" "$base.pdf"
+}
+
+# Bake preamble.tex into pre.fmt. Returns non-zero if the dump or a probe
+# compile against it fails, in which case the caller stays on the slow path.
+dump_format() {
+  [ "$(get engine)" = pdflatex ] || return 1
+  command -v pdftex >/dev/null || return 1
+  kpsewhich mylatexformat.ltx >/dev/null 2>&1 || return 1
+
+  { cat "$SD/preamble.tex"; printf '\\endofdump\n'; } > "$SD/predump.tex"
+  ( cd "$SD" && TEXINPUTS="$(get texinputs)" \
+      pdftex -ini -jobname=pre "&pdflatex" mylatexformat.ltx predump.tex \
+      </dev/null >/dev/null 2>&1 )
+  [ -f "$SD/pre.fmt" ] || return 1
+
+  echo 1 > "$SD/fmt"
+  probe && return 0
+  echo 0 > "$SD/fmt"
+  rm -f "$SD/pre.fmt"
+  return 1
+}
+
+# Compile a trivial document the same way a snippet would be compiled.
+probe() {
+  printf '\\begin{document}\\thispagestyle{empty}~\\end{document}\n' > "$SD/probe.body"
+  emit_doc "$SD/probe.body" "$SD/probe.tex"
+  local ok=0
+  compile "$SD/probe.tex" 2>"$SD/probe.err" || ok=1
+  rm -f "$SD/probe.body" "$SD/probe.tex" "$SD/probe.pdf"
+  return $ok
+}
+
+# Stitch every snippet PDF into preview.pdf. Written to a temp file and moved
+# into place so zathura never reloads a half-written file.
+stitch() {
+  local parts=("$SNIP"/[0-9]*.pdf)
+  [ -e "${parts[0]}" ] || die "no snippets to show yet"
+  if [ ${#parts[@]} -eq 1 ]; then
+    cp "${parts[0]}" "$PDF.tmp"
+  else
+    pdfunite "${parts[@]}" "$PDF.tmp" 2>/dev/null || die "pdfunite failed"
+  fi
+  mv "$PDF.tmp" "$PDF"
+}
+
+# ------------------------------------------------------------------- viewer
+
+viewer_alive() {
+  local pid; pid=$(get zathura.pid) || return 1
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null &&
+    [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = zathura ]
+}
+
+open_viewer() {
+  viewer_alive && return 0
+  [ -f "$PDF" ] || return 1
+  setsid zathura "$PDF" >/dev/null 2>&1 &
+  echo $! > "$SD/zathura.pid"
+}
+
+pagecount() { pdfinfo "$1" 2>/dev/null | awk '/^Pages:/{print $2}'; }
+
+# --------------------------------------------------------------------- init
+
+setup_preamble() {
+  local manuscript=$1
+  if [ -n "$manuscript" ] && [ -f "$manuscript" ]; then
+    manuscript=$(readlink -f "$manuscript")
+    extract_preamble "$manuscript" > "$SD/preamble.tex"
+    # so \input{macros} and \usepackage{localsty} inside the preamble resolve
+    printf '%s//:\n' "$(dirname "$manuscript")" > "$SD/texinputs"
+    pick_engine "$SD/preamble.tex" > "$SD/engine"
+    printf '%s\n' "$manuscript" > "$SD/manuscript"
+    printf '%s\n' "$manuscript" > "$SD/source"
+  else
+    printf '%s\n' "$GENERIC_PREAMBLE" > "$SD/preamble.tex"
+    : > "$SD/texinputs"; : > "$SD/manuscript"
+    echo pdflatex > "$SD/engine"
+    printf '(generic)\n' > "$SD/source"
+  fi
+  echo 0 > "$SD/fmt"
+}
+
+# Verify the chosen preamble compiles standalone, falling back to the generic
+# one if not: a manuscript preamble can depend on things a fragment lacks, and
+# falling back beats failing on every later snippet.
+verify_or_fallback() {
+  probe && return 0
+  info "preamble from $(get source) does not compile standalone:"
+  sed 's/^/  /' "$SD/probe.err" >&2
+  info "falling back to the generic preamble"
+  setup_preamble ""
+  probe || die "even the generic preamble fails - is texlive complete?"
+}
+
+cmd_init() {
+  local manuscript="" generic=0 quiet=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --manuscript) manuscript=$2; shift 2 ;;
+      --generic)    generic=1; shift ;;
+      --quiet)      quiet=1; shift ;;
+      *) die "init: unknown argument '$1'" ;;
+    esac
+  done
+
+  mkdir -p "$SNIP" "$SD/aux"
+  [ $generic -eq 1 ] || [ -n "$manuscript" ] || manuscript=$(find_manuscript) || true
+  [ $generic -eq 1 ] && manuscript=""
+
+  setup_preamble "$manuscript"
+  verify_or_fallback
+  local speed="preamble inlined per snippet"
+  dump_format && speed="preamble precompiled to pre.fmt"
+  date +%s > "$SD/preamble.stamp"
+  rm -f "$SD/probe.err"
+
+  [ $quiet -eq 1 ] && return 0
+  info "latex-preview ready"
+  info "  transcript: $SD"
+  info "  preamble:   $(get source) ($(get engine), $speed)"
+}
+
+# Macro edits should show up without a manual re-init: if any .tex beside the
+# manuscript is newer than the stamp, rebuild the preamble and the format.
+refresh_if_stale() {
+  local m; m=$(get manuscript)
+  [ -n "$m" ] && [ -f "$m" ] || return 0
+  [ -f "$SD/preamble.stamp" ] || return 0
+  local newer
+  newer=$(find "$(dirname "$m")" -maxdepth 1 -name '*.tex' \
+               -newermt "@$(cat "$SD/preamble.stamp")" -print -quit 2>/dev/null)
+  [ -n "$newer" ] || return 0
+  info "manuscript changed - rebuilding preamble"
+  cmd_init --manuscript "$m" --quiet
+}
+
+# ---------------------------------------------------------------------- add
+
+cmd_add() {
+  local title="" body_file=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --title) title=$2; shift 2 ;;
+      -)       body_file=/dev/stdin; shift ;;
+      *)       body_file=$1; shift ;;
+    esac
+  done
+  [ -f "$SD/preamble.tex" ] || die "run '$PROG init' first"
+  [ -n "$body_file" ] || body_file=/dev/stdin
+
+  local body; body=$(cat "$body_file")
+  [ -n "${body//[[:space:]]/}" ] || die "empty snippet"
+
+  refresh_if_stale
+
+  local n next tex
+  n=$(find "$SNIP" -maxdepth 1 -name '[0-9]*.tex' 2>/dev/null | wc -l)
+  next=$(printf '%04d' $((n + 1)))
+  tex="$SNIP/$next.tex"
+
+  { printf '\\begin{document}\n'
+    if [ -n "$title" ]; then
+      printf '\\begingroup\\small\\sffamily\\noindent\\textbf{[%d]}~%s\\endgroup\n' \
+             "$((n + 1))" "$title"
+      printf '\\par\\nobreak\\vspace{0.4em}\\hrule\\vspace{1em}\n'
+    fi
+    printf '%s\n' "$body"
+    printf '\\end{document}\n'
+  } > "$SNIP/$next.body"
+  emit_doc "$SNIP/$next.body" "$tex"
+
+  if ! compile "$tex"; then
+    rm -f "$tex" "$SNIP/$next.body"
+    die "snippet failed to compile - fix the LaTeX and retry"
+  fi
+
+  stitch
+  open_viewer
+
+  local pages first
+  pages=$(pagecount "$PDF")
+  first=$((pages - $(pagecount "$SNIP/$next.pdf") + 1))
+  info "snippet $((n + 1)) rendered -> page $first of $pages"
+}
+
+# -------------------------------------------------------------------- misc
+
+cmd_reset() {
+  [ -d "$SD" ] || die "nothing to reset"
+  rm -rf "$SNIP" "$PDF"; mkdir -p "$SNIP"
+  info "transcript cleared (viewer stays open; it fills again on the next add)"
+}
+
+cmd_status() {
+  [ -d "$SD" ] || { info "not initialised in $(pwd -P)"; exit 1; }
+  local speed; [ "$(get fmt)" = 1 ] && speed="precompiled" || speed="inlined"
+  info "dir:      $SD"
+  info "preamble: $(get source) ($(get engine), $speed)"
+  info "snippets: $(find "$SNIP" -maxdepth 1 -name '[0-9]*.pdf' 2>/dev/null | wc -l)"
+  info "pages:    $(pagecount "$PDF" 2>/dev/null || echo 0)"
+  viewer_alive && info "viewer:   running" || info "viewer:   not running"
+}
+
+cmd_open() { open_viewer || die "no preview.pdf yet - add a snippet first"; }
+
+case ${1:-} in
+  init)   shift; cmd_init "$@" ;;
+  add)    shift; cmd_add "$@" ;;
+  reset)  shift; cmd_reset "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  open)   shift; cmd_open "$@" ;;
+  ''|-h|--help)
+    cat >&2 <<EOF
+usage: $PROG <command>
+
+  init [--manuscript FILE] [--generic] [--quiet]
+        Detect the manuscript, extract and precompile its preamble.
+  add [--title TEXT] [FILE|-]
+        Compile one snippet and append it to the transcript PDF.
+  status | open | reset
+EOF
+    ;;
+  *) die "unknown command '$1'" ;;
+esac
