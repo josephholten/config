@@ -1,3 +1,5 @@
+;;; dark-monochrome-theme.el --- Dark monochrome theme -*- lexical-binding: t; -*-
+
 (deftheme dark-monochrome "A dark and monochrome theme created from scratch.")
 
 (custom-theme-set-faces
@@ -18,8 +20,6 @@
  '(font-lock-constant-face
    ((t ())))
  '(font-lock-variable-name-face
-   ((t ())))
- '(font-lock-function-name-face
    ((t ())))
  '(font-lock-function-name-face
    ((t ())))

@@ -12,6 +12,55 @@
              '("melpa" . "https://melpa.org/packages/") t)
 (package-initialize)
 
+;; Custom writes to `user-init-file' when `custom-file' is nil -- and
+;; user-init-file here is a *symlink into this git repo*.  Every `:ensure'
+;; install of a new package calls `package--save-selected-packages', which
+;; calls `customize-save-variable', which rewrites that file: it regenerates
+;; the whole `custom-set-variables' sexp and drops any comment inside it.  So
+;; anything Custom touches has to live somewhere else, and anything meant to
+;; be version-controlled has to be a plain `setq' below rather than a Custom
+;; entry.  custom.el is deliberately NOT in the repo -- it is machine state.
+(setq custom-file (expand-file-name "custom.el" user-emacs-directory))
+;; Loaded *here*, not at the end: this file is the source of truth, so a
+;; `setq' further down must win over whatever package.el last persisted.
+;; The usual "load custom-file last" advice assumes the opposite.
+(when (file-exists-p custom-file)
+  (load custom-file))
+
+;; --- rebuild elpa/ after an emacs major upgrade -------------------------
+;; `.elc' is not portable across emacs versions in practice.  Emacs 31
+;; renamed what `define-globalized-minor-mode' generates,
+;; MODE-set-explicitly -> MODE--set-explicitly, so a package byte-compiled
+;; by emacs 30 puts the *old* symbol on the mode hook while the new macro
+;; expects the *new* variable, and every buffer entering the mode dies with
+;; "Symbol's value as variable is void".  git-gutter broke exactly that way
+;; on the 30.2 -> 31.1 upgrade; pacman upgrades emacs without touching
+;; elpa/, so nothing else notices.
+;;
+;; This must stay *above* the first `use-package': recompiling after a
+;; package has already been loaded fixes the next session, not this one.
+(defvar my/package-stamp-file
+  (expand-file-name "package-compiled-by" user-emacs-directory)
+  "File holding the `emacs-version' that last byte-compiled elpa/.")
+
+(defun my/recompile-packages-if-emacs-changed ()
+  "Byte-compile elpa/ again when the running emacs is not the one that built it.
+Slow (minutes) but only on the first start after an upgrade; every
+other start is one string compare.  The stamp is written after the
+recompile, so an interrupted rebuild is retried rather than skipped."
+  (let ((stamp (and (file-exists-p my/package-stamp-file)
+                    (with-temp-buffer
+                      (insert-file-contents my/package-stamp-file)
+                      (string-trim (buffer-string))))))
+    (unless (equal stamp emacs-version)
+      (message "elpa/ was compiled by %s, running %s -- recompiling"
+               (or stamp "an unknown emacs") emacs-version)
+      (package-recompile-all)
+      (with-temp-file my/package-stamp-file (insert emacs-version))
+      (message "elpa/ recompiled by emacs %s" emacs-version))))
+
+(my/recompile-packages-if-emacs-changed)
+
 (menu-bar-mode -1)
 (tool-bar-mode -1)
 (scroll-bar-mode -1)
@@ -461,6 +510,12 @@ happen while the alist ends in a \"\" catch-all."
   :ensure t
   :custom
   (vterm-kill-buffer-on-exit t)
+  ;; vterm ships `vterm-module' as C source and builds it on first load.  With
+  ;; this nil it asks `y-or-n-p' first, which has nobody to answer it in
+  ;; `--batch' -- a scripted reinstall of elpa/ then blocks on stdin forever
+  ;; rather than failing.  Set here rather than answered by hand because the
+  ;; module has to be rebuilt on every emacs major upgrade anyway.
+  (vterm-always-compile-module t)
   :hook
   (vterm-mode . (lambda () (setq show-trailing-whitespace nil)))
   ;; No display-line-numbers hook here -- `vterm-mode' is in
@@ -705,17 +760,14 @@ happen while the alist ends in a \"\" catch-all."
 (add-to-list 'custom-theme-load-path "~/.config/emacs/")
 (load-theme 'dark-monochrome t)
 
-(custom-set-variables
- ;; custom-set-variables was added by Custom.
- ;; If you edit it by hand, you could mess it up, so be careful.
- ;; Your init file should contain only one such instance.
- ;; If there is more than one, they won't work right.
- '(custom-safe-themes '(default))
- '(package-selected-packages nil))
-(custom-set-faces
- ;; custom-set-faces was added by Custom.
- ;; If you edit it by hand, you could mess it up, so be careful.
- ;; Your init file should contain only one such instance.
- ;; If there is more than one, they won't work right.
- )
+;; Plain `setq', not a Custom entry: see the `custom-file' comment at the top.
+;; This is what `package-autoremove' treats as "wanted", so a name that
+;; resolves in no archive does not belong here.  `anki' and `mu4e' used to:
+;; `anki' is in no archive at all, and mu4e ships with the system mu package
+;; rather than ELPA -- this config uses notmuch anyway.
+(setq package-selected-packages
+      '(calibredb cmake-mode consult doom-modeline ein elfeed
+        evil-collection flycheck general git-gutter-fringe
+        julia-mode lsp-ui magit multi-vterm nov orderless
+        projectile shrface ultra-scroll vertico wallabag))
 
