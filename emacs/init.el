@@ -594,7 +594,13 @@ happen while the alist ends in a \"\" catch-all."
 
 (use-package multi-vterm
   :ensure t
-  :after vterm
+  ;; No `:after vterm' here.  `:after' wraps the *whole* form, `:general'
+  ;; bindings included, in a `with-eval-after-load' -- and since vterm is
+  ;; itself deferred, nothing loaded it at startup, so `SPC t t' was simply
+  ;; unbound until a vterm got started by hand, which is the only thing that
+  ;; made the binding appear.  The commands below are autoloaded and
+  ;; multi-vterm requires vterm itself, so the load order takes care of
+  ;; itself; general defers a binding whose keymap does not exist yet.
   :general
   (leader-def 'normal
     "t t" 'multi-vterm
