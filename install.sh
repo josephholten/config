@@ -46,6 +46,7 @@ link rofi          ~/.config/rofi
 link zathura       ~/.config/zathura
 link matplotlib    ~/.config/matplotlib
 link conky         ~/.config/conky
+link ranger        ~/.config/ranger
 
 echo "== pass =="
 link pass/password-store   ~/.password-store
