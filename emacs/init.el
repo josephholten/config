@@ -27,6 +27,18 @@
 (when (file-exists-p custom-file)
   (load custom-file))
 
+;; Async native compilation starts from a pristine environment, so it warns
+;; about anything a file references but does not `require'.  general.el trips
+;; this by design: `general-evil-setup' is a *function* that calls the
+;; `general-create-definer' macro at runtime, so the general-imap/-nmap/-tomap
+;; that its own `defalias' calls point at do not exist at compile time -- a
+;; dozen "not known to be defined" warnings from a package that works fine.
+;; `silent' keeps them in *Warnings* for when a real one matters, without the
+;; buffer taking over the frame.  This matters more now that the block below
+;; recompiles everything on an upgrade: without it, every emacs bump ends in a
+;; wall of third-party warnings.
+(setq native-comp-async-report-warnings-errors 'silent)
+
 ;; --- rebuild elpa/ after an emacs major upgrade -------------------------
 ;; `.elc' is not portable across emacs versions in practice.  Emacs 31
 ;; renamed what `define-globalized-minor-mode' generates,
