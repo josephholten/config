@@ -27,6 +27,10 @@
    ((t ())))
  '(subscript
    ((t ())))
+ ;; tex-mode inherits `fixed-pitch-serif' here, so verbatim/\texttt{} comes out
+ ;; in a different family (FreeMono) than the rest of the buffer.
+ '(tex-verbatim
+   ((t ())))
 
  '(font-lock-comment-face
    ((t (:foreground "#AAAAAA" :slant italic))))
