@@ -57,6 +57,8 @@ link emacs/init.el                  ~/.config/emacs/init.el
 link emacs/dark-monochrome-theme.el ~/.config/emacs/dark-monochrome-theme.el
 link claude/settings.json           ~/.claude/settings.json
 link claude/statusline.sh           ~/.claude/statusline.sh
+link claude/CLAUDE.md               ~/.claude/CLAUDE.md
+link claude/skills                  ~/.claude/skills
 link mail/notmuch-config            ~/.notmuch-config
 link mail/msmtprc                   ~/.msmtprc
 link ssh/config                     ~/.ssh/config

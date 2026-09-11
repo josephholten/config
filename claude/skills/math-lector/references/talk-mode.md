@@ -61,10 +61,23 @@ Worth a line in Scientific Writing when they affect comprehension, not as separa
 
 - `\pause` / `\onslide` used so heavily that the frame is unreadable in the printed handout.
 - A figure with no axis labels, or with font too small relative to the slide — check `width=` against the source figure's own font size.
-- A frame marked `[t]` whose content is short enough to look stranded, or a frame that silently overflows the bottom of the slide. Overflow is worth checking directly: if the deck compiles, `Overfull \vbox` in the log points straight at it.
+- A frame marked `[t]` whose content is short enough to look stranded.
+- A frame that silently overflows the bottom of the slide — see below.
 
-    grep -n 'Overfull .vbox' presentation.log
+Report all of these as concrete frame numbers, never as a general warning.
 
-The log may not sit beside the source — `latexmkrc` often sends it to an `aux/` directory. Find it rather than assuming: `find . -name '*.log' -newer presentation.tex`. If the deck has not been built, skip this check rather than building it yourself.
+### Overflowing frames
 
-Report those as concrete frame numbers, not as a general warning.
+This one is not a judgement call, so do not eyeball it. **Read the existing build log; never compile the deck yourself** — a `latexmk -pvc` watcher usually owns the build, and a second compile fights it (see the global `CLAUDE.md` rule).
+
+    grep -n 'Overfull .vbox' aux/presentation.log
+
+`$aux_dir = 'aux'` is the convention, so the log is `aux/<base>.log`, not beside the source. If it is missing, skip the check. If it is older than the source, either skip it or mark the finding as coming from a stale build — do not rebuild to refresh it.
+
+    [ aux/presentation.log -nt presentation.tex ] || echo "log is stale"
+
+Each hit names a **source line**, which the frame map above converts directly:
+
+    Overfull \vbox (5.94354pt too high) detected at line 663
+
+The frame is the last `\begin{frame}` at or before that line. Report it as the frame, its title and the overflow — "frame 14 (A priori error estimate) overflows by 5.9pt, so the last line is cut off" — not as a raw line number. A few points is invisible; tens of points means content is actually off the slide, which is a **High**.
