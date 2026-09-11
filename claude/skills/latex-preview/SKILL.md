@@ -13,7 +13,13 @@ Renders LaTeX fragments into a running transcript PDF so math under discussion c
 
     latexpreview init [--manuscript FILE] [--generic] [--quiet]
     latexpreview add [--title TEXT] [FILE|-]
+    latexpreview doc --out FILE [--title TEXT] [--open] [FILE|-]
     latexpreview status | open | reset
+
+Two output modes. **`add`** appends to a running transcript — the thread of a
+discussion, accumulating. **`doc`** compiles one standalone PDF to a path you
+choose and leaves the transcript alone — a document that gets regenerated in
+place. Use `add` while talking through math, `doc` to produce an artifact.
 
 ## Workflow
 
@@ -37,7 +43,28 @@ Renders LaTeX fragments into a running transcript PDF so math under discussion c
 
 3. **`open`** re-launches the viewer if it was closed; it needs at least one snippet to exist. **`status`** reports the preamble in use, the snippet count, and whether the viewer is running.
 
-4. **`reset`** clears the transcript. Do this only when the user asks, or when starting a genuinely new topic — the transcript's value is that it accumulates.
+4. **Compile a standalone document** with `doc`. It inits on demand, so this
+   works as a first command:
+
+       ~/.claude/skills/latex-preview/latexpreview doc \
+         --out report-math.pdf --title "Math questions" --open - <<'EOF'
+       \[ \mathcal{A}_h u = f \]
+       \emph{Question:} same operator as $\mathcal{A}^*$?
+       EOF
+
+   The body is document content only, exactly as for `add`. `--open` shows it
+   in zathura, one viewer per output path — regenerating the file reloads the
+   window already showing it instead of stacking up another.
+
+   `doc` compiles with `-halt-on-error`, so one bad line kills the whole
+   document. When generating a document from many independent pieces, drop the
+   piece that fails rather than losing everything.
+
+   The page geometry comes from the manuscript's class: a paper preamble gives
+   A4, a beamer preamble gives 160×90mm slide pages. Pass `--generic` to `init`
+   beforehand for a plain A4 article — at the cost of the manuscript's macros.
+
+5. **`reset`** clears the transcript. Do this only when the user asks, or when starting a genuinely new topic — the transcript's value is that it accumulates.
 
 ## Notes
 

@@ -1,6 +1,6 @@
 ---
 name: math-lector
-description: Acts as a lector (proofreader/writing coach) for scientific LaTeX writing in applied mathematics, analysis, and PDE theory — dissertations, papers, abstracts, single paragraphs, and beamer talks. Produces a structured markdown report (grouped by category, with severity ratings and line references) rather than editing the document directly. Use this skill whenever the user asks to "check", "review", "proofread", "lector", or get feedback on a LaTeX passage, draft, paper section, dissertation chapter, or slide deck, especially when they name a .tex file or paste LaTeX source.
+description: Acts as a lector (proofreader/writing coach) for scientific LaTeX writing in applied mathematics, analysis, and PDE theory — dissertations, papers, abstracts, single paragraphs, and beamer talks. Writes a structured markdown report (grouped by category, with severity ratings and line references) to lector-<name>.md, plus a PDF of the questioned math typeset with the document's own macros, rather than editing the document directly. Use this skill whenever the user asks to "check", "review", "proofread", "lector", or get feedback on a LaTeX passage, draft, paper section, dissertation chapter, or slide deck, especially when they name a .tex file or paste LaTeX source.
 ---
 
 # Math Lector
@@ -22,7 +22,7 @@ Claude acts as a **lector**, not a coauthor. The output is a **markdown report**
    - If the file is a **beamer document** (`\documentclass{beamer}`, `\usetheme`, `\begin{frame}`), read `references/talk-mode.md` before reviewing and follow it. Talk mode changes what counts as good writing; it does not change the report format.
    - If the document `\input`s or `\include`s other files, see **Multi-file documents** below.
 3. Go through the text and collect findings into the categories below.
-4. Produce a single markdown report (see **Report format**).
+4. Write the report to a file and summarize it in the terminal (see **Output**), in the structure given under **Report format**.
 5. For categories with no findings, explicitly state "No issues found."
 6. Do not provide a revised/rewritten LaTeX version unless the user explicitly asks for one in that message.
 
@@ -82,7 +82,9 @@ Also worth grepping, since they are mechanical and easy to miss by eye: hyphenat
 - For small, purely notational issues (e.g., a clear inconsistency like using both `\mathcal{A}` and `\mathcal{A}^*` for what seems to be the same operator), a question is still appropriate — don't fix it.
 - It's fine to briefly explain *why* something looks questionable, but keep it concise; big mathematical questions are for the user to resolve themselves (possibly with a stronger model) — the lector's job is just to point at the spot.
 
-**Rendering a questioned equation.** When a Math/Notation question is about a displayed equation and seeing it typeset would make the question easier to judge, render it with the `latex-preview` skill and note that in the report. Worth doing for dense displays, alignment and `\substack` constructions, and anything where the question is "does this say what you meant". Not worth doing for inline symbols. Render at most a handful of snippets per review, and never let rendering delay the report — the report is the deliverable.
+**Rendered excerpts.** Math/Notation findings get a companion PDF in which each questioned excerpt is typeset with the document's own macros, so the question can be judged against the real notation rather than against source. See **Output** below for how to build it.
+
+Render a finding when seeing it typeset changes how easily the question can be answered: dense displays, alignment and `\substack` constructions, sub/superscript pileups, anything where the question is "does this say what you meant". Skip it for inline symbols and for questions about prose around the math — those read fine in the report itself.
 
 ## Severity scale
 
@@ -102,9 +104,48 @@ A report that lists every Low finding in a 40-page chapter is unreadable, and an
 - When you truncate, say so directly under the table: *"12 further Low-severity items omitted; ask for the full list if you want them."* Never truncate silently.
 - If one issue recurs (the same Germanism ten times, the same missing thin space), report it **once** with a representative line and the other line numbers — "also at 44, 71, 98, 210" — not as ten rows.
 
+## Output
+
+The report is **written to a file**, not just printed. A review that only exists in terminal scrollback cannot be worked through with the source open beside it, which is how it is actually used.
+
+Write to the directory of the reviewed document (for pasted text, the working directory):
+
+- **`lector-<name>.md`** — the report. Always written. This is the deliverable.
+- **`lector-<name>-math.pdf`** — the typeset excerpts. Written only when at least one Math/Notation finding is worth rendering.
+
+`<name>` is the reviewed file's basename without extension (`presentation`, `ch3`), or `paragraph` for pasted text. Overwrite on a re-review of the same target; the file is regenerated, not accumulated.
+
+Then print to the terminal **only a summary**: one line of counts per category, plus the High-severity findings in full. Say where the files are. Do not echo the whole report — that is what the file is for.
+
+### Building the math PDF
+
+Pipe the findings to the `latex-preview` skill's `doc` command, which compiles them against the manuscript's own preamble, so `\R`, `\norm{...}` and every custom operator resolve as written:
+
+    ~/.claude/skills/latex-preview/latexpreview doc \
+      --out lector-presentation-math.pdf \
+      --title "Lector Report — presentation.tex — Math / Notation" \
+      --open - <<'EOF'
+    \newcommand{\finding}[3]{%
+      \par\medskip\noindent
+      {\small\sffamily\bfseries #1}\hfill{\small\sffamily #2}\par
+      \vspace{0.3em}#3\par}
+
+    \finding{[1] line 512}{High}{%
+      \[ \mathcal{A}_h u = f \qquad\text{vs.}\qquad \mathcal{A}^* u = f \]
+      \emph{Question:} same operator?}
+    EOF
+
+Rules for this:
+
+- **Copy each excerpt verbatim from the source.** Never retype or tidy it — the whole point is to see what is actually written. If the excerpt needs surrounding context to compile, add the minimum and say so in the report.
+- Number the findings `[1]`, `[2]`, … in the PDF and give the `.md` table a **Rendered** column carrying the same number, so a row points at its page.
+- `doc` inits on demand and compiles with `-halt-on-error`, so one bad excerpt kills the whole PDF. If it fails, drop the offending finding from the PDF (keep it in the `.md`, noting it could not be rendered) and retry. **Never let a compile failure block the `.md`** — write the report first, render second.
+- Against a beamer preamble the PDF comes out slide-shaped (160×90mm), because it inherits the deck's class. That is expected; it is read on screen. A paper preamble gives A4.
+- A handful of excerpts per review, not every math finding.
+
 ## Report format
 
-Always output a single markdown block with this structure. Omit a category's table only if there is nothing to say — but still include the category heading with "No issues found."
+The `.md` file has this structure. Omit a category's table only if there is nothing to say — but still include the category heading with "No issues found."
 
 ```markdown
 # Lector Report — [filename or "Paragraph"]
@@ -139,10 +180,12 @@ Always output a single markdown block with this structure. Omit a category's tab
 
 ## Math / Notation (questions for the author)
 
-| Line | Severity | Question |
-|------|----------|----------|
-| ...  | ...      | ...      |
+| Line | Severity | Question | Rendered |
+|------|----------|----------|----------|
+| ...  | ...      | ...      | [1]      |
 ```
+
+Leave the Rendered cell empty for a finding that was not typeset.
 
 In **talk mode** the same five tables are used, with the per-category adjustments in `references/talk-mode.md`.
 

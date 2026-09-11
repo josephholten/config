@@ -164,17 +164,31 @@ stitch() {
 
 # ------------------------------------------------------------------- viewer
 
-viewer_alive() {
-  local pid; pid=$(get zathura.pid) || return 1
+_viewer_alive() {
+  local pid; pid=$(get "$1") || return 1
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null &&
     [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = zathura ]
 }
+
+viewer_alive() { _viewer_alive zathura.pid; }
 
 open_viewer() {
   viewer_alive && return 0
   [ -f "$PDF" ] || return 1
   setsid zathura "$PDF" >/dev/null 2>&1 &
   echo $! > "$SD/zathura.pid"
+}
+
+# Same idea as open_viewer, for a PDF that lives outside the transcript. One
+# zathura per path: a regenerated document reloads in the window already
+# showing it rather than stacking up a new one on every run.
+open_path() {
+  local path=$1 key
+  key="doc-$(printf '%s' "$path" | cksum | cut -d' ' -f1).pid"
+  _viewer_alive "$key" && return 0
+  [ -f "$path" ] || return 1
+  setsid zathura "$path" >/dev/null 2>&1 &
+  echo $! > "$SD/$key"
 }
 
 pagecount() { pdfinfo "$1" 2>/dev/null | awk '/^Pages:/{print $2}'; }
@@ -223,6 +237,11 @@ cmd_init() {
     esac
   done
 
+  # A .aux from the previous preamble is read back by the next compile, so a
+  # re-init against a different manuscript inherits commands the new preamble
+  # never defines (biblatex's \abx@aux@refcontext into a natbib document, say)
+  # and reports a perfectly good preamble as broken. Start the scratch dir clean.
+  rm -rf "$SD/aux"
   mkdir -p "$SNIP" "$SD/aux"
   [ $generic -eq 1 ] || [ -n "$manuscript" ] || manuscript=$(find_manuscript) || true
   [ $generic -eq 1 ] && manuscript=""
@@ -303,6 +322,60 @@ cmd_add() {
   info "snippet $((n + 1)) rendered -> page $first of $pages"
 }
 
+# --------------------------------------------------------------------- doc
+
+# Compile one standalone document against the cached preamble and write it
+# where the caller asks. Unlike `add` this leaves the transcript alone: it is
+# for a document that gets regenerated in place - a report, a handout - rather
+# than for a thread of snippets that accumulates.
+cmd_doc() {
+  local out="" body_file="" title="" open=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --out)   out=$2; shift 2 ;;
+      --title) title=$2; shift 2 ;;
+      --open)  open=1; shift ;;
+      -)       body_file=/dev/stdin; shift ;;
+      *)       body_file=$1; shift ;;
+    esac
+  done
+  [ -n "$out" ] || die "doc: --out FILE is required"
+  [ -n "$body_file" ] || body_file=/dev/stdin
+
+  # a report is often the first thing a session compiles, so don't make the
+  # caller remember to init first
+  [ -f "$SD/preamble.tex" ] || cmd_init --quiet
+
+  local body; body=$(cat "$body_file")
+  [ -n "${body//[[:space:]]/}" ] || die "empty document"
+
+  refresh_if_stale
+
+  { printf '\\begin{document}\n'
+    if [ -n "$title" ]; then
+      printf '\\begingroup\\sffamily\\noindent\\textbf{%s}\\endgroup\n' "$title"
+      printf '\\par\\nobreak\\vspace{0.4em}\\hrule\\vspace{1.2em}\n'
+    fi
+    printf '%s\n' "$body"
+    printf '\\end{document}\n'
+  } > "$SD/doc.body"
+  emit_doc "$SD/doc.body" "$SD/doc.tex"
+
+  compile "$SD/doc.tex" || die "document failed to compile - fix the LaTeX and retry"
+
+  # A preamble that counts total pages (beamer footers, lastpage) needs a second
+  # pass; without it the document ends on LaTeX's "Temporary page!" placeholder.
+  # Snippets rarely trip this, so only `doc` pays for the extra run.
+  if grep -qE 'Rerun to get|Temporary page' "$SD/aux/doc.log" 2>/dev/null; then
+    compile "$SD/doc.tex" || die "document failed on the second pass"
+  fi
+
+  mkdir -p "$(dirname "$out")"
+  mv "$SD/doc.pdf" "$out"
+  [ $open -eq 1 ] && open_path "$out"
+  info "document -> $out ($(pagecount "$out") pages)"
+}
+
 # -------------------------------------------------------------------- misc
 
 cmd_reset() {
@@ -326,6 +399,7 @@ cmd_open() { open_viewer || die "no preview.pdf yet - add a snippet first"; }
 case ${1:-} in
   init)   shift; cmd_init "$@" ;;
   add)    shift; cmd_add "$@" ;;
+  doc)    shift; cmd_doc "$@" ;;
   reset)  shift; cmd_reset "$@" ;;
   status) shift; cmd_status "$@" ;;
   open)   shift; cmd_open "$@" ;;
@@ -337,6 +411,9 @@ usage: $PROG <command>
         Detect the manuscript, extract and precompile its preamble.
   add [--title TEXT] [FILE|-]
         Compile one snippet and append it to the transcript PDF.
+  doc --out FILE [--title TEXT] [--open] [FILE|-]
+        Compile one standalone document to FILE, leaving the transcript
+        untouched. Inits on demand; --open shows it in zathura.
   status | open | reset
 EOF
     ;;
