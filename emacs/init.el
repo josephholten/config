@@ -400,6 +400,16 @@ happen while the alist ends in a \"\" catch-all."
               notmuch-draft-folder)))
     (apply orig args)))
 
+
+; ------ auto update melpa package archives --------
+(let ((ac "~/.config/emacs/elpa/archives/melpa/archive-contents"))
+  (when (or (not (file-exists-p ac))
+            (> (float-time (time-since (file-attribute-modification-time
+                                        (file-attributes ac))))
+               (* 7 24 60 60)))
+    (package-refresh-contents)))
+
+
 ; ------------ PACKAGES ----------------
 (use-package evil
   :ensure t
@@ -614,6 +624,18 @@ happen while the alist ends in a \"\" catch-all."
   )
   ("<f12>" 'multi-vterm-dedicated-toggle)
 )
+
+(use-package markdown-mode
+  :mode ("\\.md\\'" . markdown-mode)
+  :custom
+  (markdown-hide-markup t)                       ; start "typeset"
+  (markdown-fontify-code-blocks-natively t)
+  (markdown-header-scaling t)                    ; #, ##, ### get real size steps
+  (markdown-enable-math t)
+  :config
+  ;; keep headings readable without a proportional font
+  (set-face-attribute 'markdown-code-face nil :inherit 'fixed-pitch))
+
 
 ;; mail. :ensure nil -- Arch's notmuch package ships the elisp into
 ;; /usr/share/emacs/site-lisp (already on load-path). Do NOT take this from
