@@ -27,7 +27,9 @@ heads=$(xrandr --listmonitors 2>/dev/null \
 [ -n "$heads" ] || heads=0
 
 for h in $heads; do
-    CONKY_HEAD="$h" conky -d -c "$CONF"
+    # Redirect: conky -d daemonizes but keeps inherited stdout/stderr open, which
+    # stalls autorandr's postswitch hook until those pipes close.
+    CONKY_HEAD="$h" conky -d -c "$CONF" >/dev/null 2>&1
 done
 
 # Start hidden: unmap the freshly-created windows so they only appear
