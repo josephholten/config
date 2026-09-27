@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Bluetooth
+Exec=/home/joseph/bin/st -c st-floating -e bluetui
+Type=Application
+Icon=bluetooth

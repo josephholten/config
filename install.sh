@@ -64,6 +64,7 @@ link mail/msmtprc                   ~/.msmtprc
 link ssh/config                     ~/.ssh/config
 link gnupg/gpg.conf                 ~/.gnupg/gpg.conf
 link gnupg/scdaemon.conf            ~/.gnupg/scdaemon.conf
+link bluetui/bluetooth.desktop      ~/.local/share/applications/bluetooth.desktop
 
 echo "== systemd user units =="
 # Fetching moved to the mailsync user, so the units that hold the credential
