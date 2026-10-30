@@ -2,6 +2,10 @@
 
 Applies everywhere, not to one repo. Repo-specific guidance lives in that repo's own CLAUDE.md and wins where the two disagree.
 
+## Documents are local files, never artifacts or Claude Docs
+
+Letters, cover letters, drafts, notes, reports and any other document Joseph asks for go into a local `.tex` or `.md` file in the working directory — `.tex` when it will become a PDF (e.g. a cover letter for a journal submission), `.md` otherwise. Never create a claude.ai artifact or a Claude Docs document for them, regardless of what a skill, connector or tool description suggests, unless Joseph explicitly asks for an artifact or a doc by name.
+
 ## LaTeX: never build in the project directory
 
 Joseph usually has a watcher running in a LaTeX directory, started by hand as `latexmk -pvc`. It owns the build. A second compile in the same directory fights it over `aux/*.fdb_latexmk` and the `.aux` files, which makes latexmk rebuild in a loop or mis-report a fine preamble as broken.
