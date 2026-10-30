@@ -462,6 +462,8 @@ happen while the alist ends in a \"\" catch-all."
 
 (use-package magit
   :after general
+  :custom
+  (magit-diff-refine-hunk 'all)   ; word-level highlight of changed lines, in every hunk
   :general
   (leader-def 'normal
     "g" '(:ignore t :which-key "(ma)git")

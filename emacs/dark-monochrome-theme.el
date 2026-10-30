@@ -58,6 +58,22 @@
  '(git-gutter-fr:deleted
    ((t (:foreground "#ffa590"))))
 
+ ;; magit diffs: muted, dark green/red; -highlight = the hunk at point; refine = changed words
+ '(magit-diff-added
+   ((t (:foreground "#eaf3ea" :background "#14301b" :extend t))))
+ '(magit-diff-added-highlight
+   ((t (:foreground "#f2f8f2" :background "#1c4025" :extend t))))
+ '(magit-diff-removed
+   ((t (:foreground "#f3eaea" :background "#331616" :extend t))))
+ '(magit-diff-removed-highlight
+   ((t (:foreground "#f8f2f2" :background "#441e1e" :extend t))))
+ '(magit-diff-context-highlight
+   ((t (:background "#111111" :extend t))))
+ '(diff-refine-added
+   ((t (:background "#2f6b36"))))
+ '(diff-refine-removed
+   ((t (:background "#803030"))))
+
  '(minibuffer-prompt
    ((t ())))
  '(vertico-current
