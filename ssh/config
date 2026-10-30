@@ -34,6 +34,9 @@ Host max-server
 Host github.com gitlab.kit.edu
     User git
 
+Host intern.math.kit.edu
+   User np6630
+
 Host ianm-hpc ianm-chil
     Hostname  %h.math.kit.edu
     User np6630
