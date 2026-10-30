@@ -39,6 +39,7 @@ flamelens
 fprintd
 gdb
 gf2-git
+gh
 gimp
 git
 git-lfs
