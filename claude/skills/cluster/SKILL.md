@@ -12,9 +12,9 @@ It keeps one multiplexed SSH session per cluster; one touch covers everything on
 | | `pde` (math cluster) | `uc3` (bwUniCluster) |
 |---|---|---|
 | Session goes to | `pde-fs`, the file server | the uc3 login node |
-| Compute | directly on a node `pdeNN`, reached by a hop from `pde-fs` | Slurm jobs submitted from the login node |
+| Compute | directly on a node `pdeNN`, reached through `pde-fs` | Slurm jobs submitted from the login node |
 | Hosts for `run` | `pdeNN`, `pde-fs` | `uc3` |
-| Files | `pde-fs:` | `uc3:` |
+| Files and git | `pde-fs:` (or `pdeNN:`) | `uc3:` |
 
 The two clusters share nothing — separate accounts, homes and software. If Joseph says "the cluster" without naming one and the context does not settle it, ask which.
 
@@ -37,24 +37,53 @@ If a later command reports `no session`, the session has expired: say so and rep
 cd ~/proj
 sbatch job.sh
 EOF
-./cluster rsync -a results/ pde-fs:proj/results/  # files: via pde-fs: or uc3:
 ```
 
-Pass the command as **one** quoted string; the script handles the quoting for the hop. A command lives only as long as its `run` call.
+Pass the command as **one** quoted string. A command lives only as long as its `run` call — anything that should outlive it goes through `launch` (pde) or `sbatch` (uc3). The remote shell is not a login shell: `~/bin` is not on its `PATH`, so look there (`ls ~/bin`) before concluding a tool is missing.
+
+## Files, git and other tools
+
+```bash
+./cluster rsync -a ./ pde-fs:proj/                 # honours ./.clusterignore
+./cluster rsync -a pde-fs:proj/output/run1/ output/run1/
+./cluster git push pde-fs:proj wip                 # any git command; remotes as HOST:PATH
+./cluster ssh pde10 'nvidia-smi'                   # ssh's own calling convention
+```
+
+- `cluster ssh [SSH-OPTIONS] HOST [CMD]` is the transport everything else is built on: it reaches a bastion on its session and a node by one more ssh tunnelled through the pde-fs session. Hand `"/path/to/cluster ssh"` to any tool that takes an ssh command (`rsync -e`, `GIT_SSH_COMMAND`, `scp -S`); ssh options such as `-L` for a port forward to a node go before the host.
+- `cluster rsync` adds `--exclude-from=DIR/.clusterignore` for every local directory argument `DIR` that has such a file, so a repository says once what stays on the laptop (its history, builds, outputs, environments). Pulling a results directory back is not affected, since that directory has no `.clusterignore`.
+- `cluster git` runs git with that transport. A working copy on the cluster that should take pushes into its checked-out branch needs `git config receive.denyCurrentBranch updateInstead` there; such a push is refused while that checkout has local changes, so do not edit tracked files on the cluster by hand.
+- The home directory of the math cluster is shared, so `pde-fs:` is the usual address for files; `pdeNN:` is for a node's own disks.
+
+## Long jobs: launch, then wait
+
+```bash
+./cluster launch pde10 'cd ~/proj && ./solve --n 4000'   # or a script on stdin
+# → pde10 2987863 /home2/…/.cluster-jobs/pde10-2987863.log
+./cluster wait pde10 2987863          # blocks until that PID is gone
+./cluster wait uc3 31415926 2h        # Slurm job ID; give up after 2h
+```
+
+- `launch` (pde nodes only) starts the command detached and returns at once with the handle `HOST PID LOG`. Report it to Joseph. Stdout and stderr go to `LOG`, the exit status to the `.exit` file next to it; both are in the shared home, readable from any node. The job starts in `~`, so `cd` first.
+- `wait` blocks until the job ends, so call it with `run_in_background: true` and carry on — the notification arrives when the job does. On pde it prints `exited N` and exits with the job's status; on uc3 it prints the `sacct` line (exit 0 whatever the job's state — read `State`). With a `TIMEOUT` (`30m`, `2h`) it exits 124 if the job is still going.
+- If `wait` ends with neither an `exited`/`gone` line nor `sacct` output, the session dropped (suspend, network) and the job is probably still running: reopen the session and `wait` again.
+- `wait` takes any PID on a node, not just launched ones; for those it can only say the process is gone, not how it exited.
+- Peek at progress with `./cluster run pde10 'tail -n 20 LOG'`. `PID` is also the process group: `./cluster run pde10 'kill -- -PID'` stops the job and its children.
+- Logs accumulate in `~/.cluster-jobs`; remove the ones you created once their results are reported.
 
 ## pde: pick a node, run on it
 
 - `cluster-load` (on `PATH`, runs locally, needs no session) lists the compute nodes freest first; `cluster-load --all` adds the legacy Opterons and `pde-fs`. Take the top node unless Joseph named one, and say which one you picked and its load.
 - The nodes are shared with other people and there is no scheduler: re-check before launching something heavy, do not take a node that is already busy, and never compute on `pde-fs`.
 - The home directory is shared across all nodes and `pde-fs`, so a file copied to `pde-fs:` is on every node, and output written on one node can be read from any other.
-- Start anything long detached — `nohup … > run.log 2>&1 &` or `tmux new -d` if the node has it — note the node and PID, and poll the log with later `run` calls.
+- Start anything long with `./cluster launch`, not a hand-rolled `nohup … &`, and follow it with `./cluster wait` (see above).
 
 ## uc3: submit to Slurm
 
 - `uc3` is a login node: edit, compile small things, submit and monitor there, but never run the computation itself on it. Compute goes through `sbatch`; do not use `srun`/`salloc` interactively, since they die with the `run` call.
 - Before writing a job script, look at what is there: `sinfo -s` for partitions, and Joseph's existing job scripts for the account, partition and module lines he uses. If the resources (partition, cores, memory, wall time) are neither stated nor evident from an existing script, ask rather than guess — they cost allocation and queue time.
-- After `sbatch`, report the job ID. Check on it with `squeue -u "$USER"` and `sacct -j ID`, and read its output file with later `run` calls. Cancel jobs (`scancel`) only when Joseph asks or they are ones you submitted in this conversation and clearly broken.
+- After `sbatch`, report the job ID. Wait for it with `./cluster wait uc3 ID` in the background, or check on it with `squeue -u "$USER"` and `sacct -j ID`, and read its output file with later `run` calls. Cancel jobs (`scancel`) only when Joseph asks or they are ones you submitted in this conversation and clearly broken.
 
 ## One-time setup (pde)
 
-Already done by hand: the hop key is `~/.ssh/id_ed25519` on the math cluster, listed in the shared `authorized_keys` with `from="<pde-fs address>"`. `./cluster setup` recreates that (key if missing, `authorized_keys` line if missing) and tests a hop. If a `run` on a pde node fails with `Permission denied`, the key or its line is gone: ask Joseph before running setup, since it changes who can log in as him. uc3 needs no setup.
+Already done: the hop key is `~/.ssh/id_ed25519_pde_hop` on the laptop — a plain file key under a name ssh never tries by itself, and only this script names it — and its public half is in the cluster's `authorized_keys` with `from="<pde-fs address>"`. A node therefore accepts it only for a connection that arrives through `pde-fs`, which takes a session, which takes Joseph's touch. Keep the key out of ssh-agent, or it would be offered to other hosts. `./cluster setup` recreates this (key if missing, `authorized_keys` line if missing) and tests a hop. If a `run` on a pde node fails with `Permission denied`, the key or its line is gone: ask Joseph before running setup, since it changes who can log in as him. uc3 needs no setup.

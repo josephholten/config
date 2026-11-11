@@ -4,8 +4,9 @@
 # The laptop's SSH keys are hardware-backed and cost a touch per
 # authentication. This opens one multiplexed master per cluster (one touch
 # each) and sends everything else through it:
-#   pde  master to pde-fs; the compute nodes pdeNN are reached by hopping
-#        from there with a key that exists only inside the cluster
+#   pde  master to pde-fs; a compute node pdeNN is one more ssh tunnelled
+#        through that master, with the hop key ~/.ssh/id_ed25519_pde_hop,
+#        which the cluster accepts only from pde-fs
 #   uc3  master to the uc3 login node; compute goes through Slurm, no hops
 #
 # Usage:
@@ -15,15 +16,30 @@
 #   cluster run HOST [CMD]         run CMD (one string) on HOST — pdeNN,
 #                                  pde-fs or uc3; without CMD, run a bash
 #                                  script read from stdin
-#   cluster rsync ARGS...          rsync over a session; use pde-fs: or uc3:
+#   cluster launch pdeNN [CMD]     start CMD (or a script on stdin) detached on
+#                                  a node; prints "HOST PID LOG" and returns
+#   cluster wait HOST ID [TIMEOUT] block until a job ends: ID is a PID on
+#                                  pdeNN, a Slurm job ID on uc3. Exits with a
+#                                  launched job's status, 124 on TIMEOUT
+#   cluster ssh [OPTS] HOST [CMD]  ssh to HOST over its session, with ssh's own
+#                                  calling convention: the transport for
+#                                  tools that take an ssh command
+#   cluster git ARGS...            git with that transport: remotes are
+#                                  pde-fs:PATH, pdeNN:PATH or uc3:PATH
+#   cluster rsync ARGS...          rsync with that transport; a local
+#                                  directory argument's .clusterignore is
+#                                  passed as --exclude-from
 #   cluster setup                  one-time, pde: create and authorize the hop key
 
 set -euo pipefail
 
 BASTIONS=(pde-fs uc3)
-HOP_KEY='~/.ssh/id_ed25519'   # expanded on the cluster, not here
-HOP_OPTS="-i $HOP_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+# On the laptop, under a name ssh never tries by itself, and named only here:
+# it is used for nothing but the hop. The cluster accepts it from pde-fs only.
+HOP_KEY=~/.ssh/id_ed25519_pde_hop
 PROBE_NODE=pde10
+SELF=$(realpath "$0")
+HOST_RE='pde-fs|uc3|pde[0-9]{2}'
 
 die() { echo "cluster: $*" >&2; exit 1; }
 
@@ -42,6 +58,31 @@ bastion() {
 
 # Never falls back to a fresh connection: that would block on a touch.
 mux() { local b=$1; shift; ssh -S "$(sock "$b")" -o ControlMaster=no "$@" ; }
+
+# ssh to a cluster host: mux_ssh [SSH-OPTIONS...] HOST [CMD...]. A bastion
+# is reached on its master; a node by one ssh whose connection the pde-fs
+# master forwards, so it arrives from pde-fs, authenticated with the hop key.
+# ControlPath=none keeps it off the cm-%C masters of ssh/config.
+mux_ssh() {
+    local opts=() host= b
+    while [ $# -gt 0 ]; do
+        if [[ $1 =~ ^($HOST_RE)$ ]]; then host=$1; shift; break; fi
+        opts+=("$1"); shift
+    done
+    [ -n "$host" ] || die "ssh: no cluster host (pde-fs, pdeNN or uc3) among the arguments"
+    b=$(bastion "$host")
+    need_session "$b"
+    if [ "$host" = "$b" ]; then
+        mux "$b" -o BatchMode=yes "${opts[@]}" "$host" "$@"
+    else
+        [ -f "$HOP_KEY" ] || die "no hop key $HOP_KEY — 'cluster setup' creates and authorizes it"
+        ssh -o ProxyCommand="ssh -S $(sock "$b") -o ControlMaster=no -W %h:%p $b" \
+            -i "$HOP_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o ControlMaster=no -o ControlPath=none \
+            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+            "${opts[@]}" "$host" "$@"
+    fi
+}
 
 alive() { ssh -S "$(sock "$1")" -O check "$1" 2>/dev/null; }
 
@@ -97,46 +138,127 @@ cmd_down() {
 
 cmd_run() {
     [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: cluster run HOST [CMD]"
-    local host=$1 b
-    b=$(bastion "$host")
+    local host=$1
     [ "$host" != pde ] || die "name a host: pdeNN or pde-fs"
-    need_session "$b"
-    if [ "$host" = "$b" ]; then
-        if [ $# -eq 2 ]; then mux "$b" -n "$b" "$2"; else mux "$b" "$b" bash -s; fi
-    elif [ $# -eq 2 ]; then
-        mux "$b" -n "$b" "ssh $HOP_OPTS $host $(sq "$2")"
+    bastion "$host" > /dev/null
+    if [ $# -eq 2 ]; then mux_ssh -n "$host" "$2"; else mux_ssh "$host" bash -s; fi
+}
+
+cmd_ssh() {
+    [ $# -ge 1 ] || die "usage: cluster ssh [SSH-OPTIONS] HOST [CMD]"
+    mux_ssh "$@"
+}
+
+# git asks its ssh command for 'HOST git-upload-pack PATH' and the like.
+cmd_git() { GIT_SSH_COMMAND="$(sq "$SELF") ssh" exec git "$@"; }
+
+# Detached jobs log to $JOB_DIR/HOST-PID.log and leave their exit status in
+# HOST-PID.exit. The home directory is shared, so any node can read both.
+JOB_DIR='~/.cluster-jobs'     # expanded on the cluster, not here
+
+cmd_launch() {
+    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: cluster launch pdeNN [CMD]"
+    local host=$1 job
+    [[ $host =~ ^pde[0-9]{2}$ ]] || die "launch: only on a compute node pdeNN (uc3 computes through sbatch)"
+    if [ $# -eq 2 ]; then job=$2; else job=$(cat); fi
+    [ -n "$job" ] || die "launch: empty command"
+    # setsid makes the wrapper a process group leader, so PID is also the
+    # group: 'kill -- -PID' takes the job down with all its children.
+    {
+        printf 'host=%s\njob=%s\ndir=%s\n' "$host" "$(sq "$job")" "$JOB_DIR"
+        cat <<'EOF'
+set -eu
+mkdir -p "$dir"
+setsid nohup bash -c '
+    f=$1/$2-$$
+    rm -f "$f.exit"
+    exec > "$f.log" 2>&1
+    bash -c "$3"
+    echo $? > "$f.exit"
+' cluster-job "$dir" "$host" "$job" < /dev/null > /dev/null 2>&1 &
+echo "$host $! $dir/$host-$!.log"
+EOF
+    } | cmd_run "$host"
+}
+
+cmd_wait() {
+    [ $# -ge 2 ] && [ $# -le 3 ] || die "usage: cluster wait HOST ID [TIMEOUT]"
+    local host=$1 id=$2 timeout=${3:-}
+    [[ $id =~ ^[0-9]+$ ]] || die "wait: not a PID or job ID: $id"
+    [[ -z $timeout || $timeout =~ ^[0-9]+[smhd]?$ ]] || die "bad timeout: $timeout"
+    if [ "$host" = uc3 ]; then
+        {
+            printf 'id=%s\ntimeout=%s\n' "$id" "$timeout"
+            cat <<'EOF'
+if ! ${timeout:+timeout "$timeout"} bash -c '
+    while [ -n "$(squeue -h -j "$1" 2>/dev/null)" ]; do sleep 30; done
+' wait "$id"; then
+    echo "uc3 job $id: still queued or running after $timeout"
+    exit 124
+fi
+sacct -X -j "$id" --format=JobID,JobName,State,ExitCode,Elapsed
+EOF
+        } | cmd_run "$host"
     else
-        mux "$b" "$b" "ssh $HOP_OPTS $host bash -s"
+        {
+            printf 'host=%s\nid=%s\ntimeout=%s\ndir=%s\n' "$host" "$id" "$timeout" "$JOB_DIR"
+            cat <<'EOF'
+if ! ${timeout:+timeout "$timeout"} tail --pid="$id" -f /dev/null; then
+    echo "$host $id: still running after $timeout"
+    exit 124
+fi
+f=$dir/$host-$id
+if [ -f "$f.exit" ]; then
+    rc=$(cat "$f.exit")
+    echo "$host $id: exited $rc; log $f.log"
+    exit "$rc"
+elif [ -f "$f.log" ]; then
+    echo "$host $id: gone without an exit status (killed?); log $f.log"
+    exit 1
+else
+    echo "$host $id: gone (not started by 'cluster launch', exit status unknown)"
+fi
+EOF
+        } | cmd_run "$host"
     fi
 }
 
 cmd_rsync() {
-    local b= a
+    local host= a ignore=()
     for a in "$@"; do
-        [[ $a =~ ^(pde-fs|uc3): ]] && { b=${BASH_REMATCH[1]}; break; }
+        [[ $a =~ ^($HOST_RE): ]] && { host=${BASH_REMATCH[1]}; break; }
     done
-    [ -n "$b" ] || die "rsync: one argument must start with pde-fs: or uc3:"
-    need_session "$b"
-    rsync -e "ssh -S $(sock "$b") -o ControlMaster=no" "$@"
+    [ -n "$host" ] || die "rsync: one argument must start with pde-fs:, pdeNN: or uc3:"
+    need_session "$(bastion "$host")"
+    # A local directory that is synced says in its .clusterignore what stays.
+    for a in "$@"; do
+        if [[ $a != -* && ! $a =~ ^($HOST_RE): && -f ${a%/}/.clusterignore ]]; then
+            ignore+=(--exclude-from="${a%/}/.clusterignore")
+        fi
+    done
+    rsync -e "$(sq "$SELF") ssh" "${ignore[@]}" "$@"
 }
 
 cmd_setup() {
-    local b=pde-fs
+    local b=pde-fs pub
     alive "$b" || cmd_up "$b"
-    # The hop always originates on pde-fs, so the key is only accepted from
-    # the address pde-fs uses towards the nodes — useless if copied elsewhere.
+    if [ ! -f "$HOP_KEY" ]; then
+        ssh-keygen -q -t ed25519 -N '' -C "hop to the pde nodes through $b" -f "$HOP_KEY"
+        echo "created $HOP_KEY"
+    fi
+    pub=$(ssh-keygen -y -f "$HOP_KEY" | awk '{print $1, $2}')
+    # The hop always arrives from pde-fs, so the key is only accepted from
+    # the address pde-fs uses towards the nodes — useless without a session.
     mux "$b" "$b" bash -s <<EOF
 set -eu
 umask 077
-key=$HOP_KEY
-[ -f "\$key" ] || ssh-keygen -q -t ed25519 -N '' -C 'intra-cluster hop from $b' -f "\$key"
 node_ip=\$(getent ahostsv4 $PROBE_NODE | awk '{print \$1; exit}')
 src=\$(ip -4 route get "\$node_ip" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 [ -n "\$src" ] || { echo "could not determine the address $b uses towards $PROBE_NODE" >&2; exit 1; }
-if grep -qF "\$(awk '{print \$2}' "\$key.pub")" ~/.ssh/authorized_keys 2>/dev/null; then
+if grep -qF '${pub#* }' ~/.ssh/authorized_keys 2>/dev/null; then
     echo "hop key already in authorized_keys"
 else
-    printf 'from="%s" %s\n' "\$src" "\$(cat "\$key.pub")" >> ~/.ssh/authorized_keys
+    printf 'from="%s" %s hop from the laptop through $b\n' "\$src" '$pub' >> ~/.ssh/authorized_keys
     echo "authorized hop key, restricted to from=\$src"
 fi
 EOF
@@ -144,6 +266,6 @@ EOF
 }
 
 case ${1:-} in
-    up|status|down|run|rsync|setup) c=$1; shift; "cmd_$c" "$@" ;;
+    up|status|down|run|launch|wait|ssh|git|rsync|setup) c=$1; shift; "cmd_$c" "$@" ;;
     *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
