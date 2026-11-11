@@ -1,105 +1,138 @@
 #!/usr/bin/env bash
-# Run commands on the math cluster through one long-lived SSH session.
+# Run commands on the clusters through long-lived SSH sessions.
 #
-# The laptop's SSH key lives on a Yubikey and costs a touch per
-# authentication. This opens a single multiplexed master to pde-fs (one
-# touch) and reaches the compute nodes by hopping from there with a key that
-# exists only inside the cluster (see `setup`), so no further touches.
+# The laptop's SSH keys are hardware-backed and cost a touch per
+# authentication. This opens one multiplexed master per cluster (one touch
+# each) and sends everything else through it:
+#   pde  master to pde-fs; the compute nodes pdeNN are reached by hopping
+#        from there with a key that exists only inside the cluster
+#   uc3  master to the uc3 login node; compute goes through Slurm, no hops
 #
 # Usage:
-#   cluster up [DURATION]      open the session (default 8h; ssh time format)
-#   cluster status             is the session alive, and since when
-#   cluster down               close the session
-#   cluster run NODE [CMD]     run CMD (one string) on NODE; without CMD,
-#                              run a bash script read from stdin
-#   cluster rsync ARGS...      rsync over the session; use pde-fs: as the host
-#   cluster setup              one-time: create and authorize the hop key
+#   cluster up pde|uc3 [DURATION]  open a session (default 8h; ssh time format)
+#   cluster status [pde|uc3]       which sessions are alive, and since when
+#   cluster down [pde|uc3]         close a session (default: all)
+#   cluster run HOST [CMD]         run CMD (one string) on HOST — pdeNN,
+#                                  pde-fs or uc3; without CMD, run a bash
+#                                  script read from stdin
+#   cluster rsync ARGS...          rsync over a session; use pde-fs: or uc3:
+#   cluster setup                  one-time, pde: create and authorize the hop key
 
 set -euo pipefail
 
-BASTION=pde-fs
-# Separate from the cm-%C sockets in ssh/config, so Joseph's own sessions
-# neither keep this one alive nor take it down.
-SOCK=~/.ssh/cm-claude-$BASTION
-INFO=$SOCK.info
+BASTIONS=(pde-fs uc3)
 HOP_KEY='~/.ssh/id_ed25519'   # expanded on the cluster, not here
 HOP_OPTS="-i $HOP_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 PROBE_NODE=pde10
 
 die() { echo "cluster: $*" >&2; exit 1; }
 
-# Never falls back to a fresh connection: that would block on a touch.
-mux() { ssh -S "$SOCK" -o ControlMaster=no "$@"; }
+# Separate from the cm-%C sockets in ssh/config, so Joseph's own sessions
+# neither keep these alive nor take them down.
+sock() { echo ~/.ssh/cm-claude-"$1"; }
 
-alive() { ssh -S "$SOCK" -O check "$BASTION" 2>/dev/null; }
+# Which master a cluster name or host goes through.
+bastion() {
+    case $1 in
+        pde|pde-fs) echo pde-fs ;;
+        uc3) echo uc3 ;;
+        *) [[ $1 =~ ^pde[0-9]{2}$ ]] && echo pde-fs || die "not a cluster host: $1" ;;
+    esac
+}
+
+# Never falls back to a fresh connection: that would block on a touch.
+mux() { local b=$1; shift; ssh -S "$(sock "$b")" -o ControlMaster=no "$@" ; }
+
+alive() { ssh -S "$(sock "$1")" -O check "$1" 2>/dev/null; }
 
 need_session() {
-    alive || die "no session — run 'cluster up' (needs a Yubikey touch)"
+    alive "$1" || die "no session to $1 — run 'cluster up $1' (needs a touch)"
 }
 
 # Single-quote a string for a POSIX shell.
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
 cmd_up() {
-    local persist=${1:-8h}
+    [ $# -ge 1 ] || die "usage: cluster up pde|uc3 [DURATION]"
+    local b persist=${2:-8h}
+    b=$(bastion "$1")
     [[ $persist =~ ^[0-9]+[smhdw]?$ ]] || die "bad duration: $persist"
-    if alive; then
-        echo "session already open; $(cat "$INFO" 2>/dev/null)"
+    if alive "$b"; then
+        echo "$b: session already open; $(cat "$(sock "$b").info" 2>/dev/null)"
         return
     fi
-    echo "opening session to $BASTION, closes after $persist idle — touch the Yubikey" >&2
-    ssh -o ControlMaster=yes -o ControlPath="$SOCK" -o ControlPersist="$persist" \
-        -o ConnectTimeout=15 -fN "$BASTION"
-    echo "opened $(date '+%F %H:%M'), closes after $persist idle" > "$INFO"
-    echo "session open; $(cat "$INFO")"
+    echo "opening session to $b, closes after $persist idle — touch the key" >&2
+    ssh -o ControlMaster=yes -o ControlPath="$(sock "$b")" -o ControlPersist="$persist" \
+        -o ConnectTimeout=15 -fN "$b"
+    echo "opened $(date '+%F %H:%M'), closes after $persist idle" > "$(sock "$b").info"
+    echo "$b: session open; $(cat "$(sock "$b").info")"
 }
 
-cmd_status() {
-    if alive; then
-        echo "session open; $(cat "$INFO" 2>/dev/null)"
+status_one() {
+    if alive "$1"; then
+        echo "$1: session open; $(cat "$(sock "$1").info" 2>/dev/null)"
     else
-        echo "no session"
+        echo "$1: no session"
         return 1
     fi
 }
 
+cmd_status() {
+    if [ $# -ge 1 ]; then
+        status_one "$(bastion "$1")"
+    else
+        for b in "${BASTIONS[@]}"; do status_one "$b" || true; done
+    fi
+}
+
 cmd_down() {
-    ssh -S "$SOCK" -O exit "$BASTION" 2>/dev/null || true
-    rm -f "$INFO"
-    echo "session closed"
+    local targets=("${BASTIONS[@]}")
+    [ $# -ge 1 ] && targets=("$(bastion "$1")")
+    for b in "${targets[@]}"; do
+        ssh -S "$(sock "$b")" -O exit "$b" 2>/dev/null || true
+        rm -f "$(sock "$b").info"
+        echo "$b: session closed"
+    done
 }
 
 cmd_run() {
-    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: cluster run NODE [CMD]"
-    local node=$1
-    [[ $node =~ ^pde([0-9]{2}|-fs)$ ]] || die "not a cluster node: $node"
-    need_session
-    if [ "$node" = "$BASTION" ]; then
-        if [ $# -eq 2 ]; then mux -n "$BASTION" "$2"; else mux "$BASTION" bash -s; fi
+    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: cluster run HOST [CMD]"
+    local host=$1 b
+    b=$(bastion "$host")
+    [ "$host" != pde ] || die "name a host: pdeNN or pde-fs"
+    need_session "$b"
+    if [ "$host" = "$b" ]; then
+        if [ $# -eq 2 ]; then mux "$b" -n "$b" "$2"; else mux "$b" "$b" bash -s; fi
     elif [ $# -eq 2 ]; then
-        mux -n "$BASTION" "ssh $HOP_OPTS $node $(sq "$2")"
+        mux "$b" -n "$b" "ssh $HOP_OPTS $host $(sq "$2")"
     else
-        mux "$BASTION" "ssh $HOP_OPTS $node bash -s"
+        mux "$b" "$b" "ssh $HOP_OPTS $host bash -s"
     fi
 }
 
 cmd_rsync() {
-    need_session
-    rsync -e "ssh -S $SOCK -o ControlMaster=no" "$@"
+    local b= a
+    for a in "$@"; do
+        [[ $a =~ ^(pde-fs|uc3): ]] && { b=${BASH_REMATCH[1]}; break; }
+    done
+    [ -n "$b" ] || die "rsync: one argument must start with pde-fs: or uc3:"
+    need_session "$b"
+    rsync -e "ssh -S $(sock "$b") -o ControlMaster=no" "$@"
 }
 
 cmd_setup() {
-    alive || cmd_up
+    local b=pde-fs
+    alive "$b" || cmd_up "$b"
     # The hop always originates on pde-fs, so the key is only accepted from
     # the address pde-fs uses towards the nodes — useless if copied elsewhere.
-    mux "$BASTION" bash -s <<EOF
+    mux "$b" "$b" bash -s <<EOF
 set -eu
 umask 077
 key=$HOP_KEY
-[ -f "\$key" ] || ssh-keygen -q -t ed25519 -N '' -C 'intra-cluster hop from $BASTION' -f "\$key"
+[ -f "\$key" ] || ssh-keygen -q -t ed25519 -N '' -C 'intra-cluster hop from $b' -f "\$key"
 node_ip=\$(getent ahostsv4 $PROBE_NODE | awk '{print \$1; exit}')
 src=\$(ip -4 route get "\$node_ip" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
-[ -n "\$src" ] || { echo "could not determine the address $BASTION uses towards $PROBE_NODE" >&2; exit 1; }
+[ -n "\$src" ] || { echo "could not determine the address $b uses towards $PROBE_NODE" >&2; exit 1; }
 if grep -qF "\$(awk '{print \$2}' "\$key.pub")" ~/.ssh/authorized_keys 2>/dev/null; then
     echo "hop key already in authorized_keys"
 else
