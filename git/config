@@ -39,3 +39,5 @@
 	pushInsteadOf = https://github.com/
 [gpg]
 	program = /home/joseph/config/git/gpg-sign-guard
+[credential "https://git.overleaf.com"]
+	username = git
