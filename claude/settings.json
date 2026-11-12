@@ -5,6 +5,7 @@
     "command": "sh /home/joseph/.claude/statusline.sh"
   },
   "effortLevel": "high",
+  "cleanupPeriodDays": 365,
   "modelSettings": {
     "claude-opus-5": {
       "effortLevel": "medium"
