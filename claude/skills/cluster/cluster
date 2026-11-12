@@ -27,8 +27,9 @@
 #   cluster git ARGS...            git with that transport: remotes are
 #                                  pde-fs:PATH, pdeNN:PATH or uc3:PATH
 #   cluster rsync ARGS...          rsync with that transport; a local
-#                                  directory argument's .clusterignore is
-#                                  passed as --exclude-from
+#                                  directory argument with a .gitignore is
+#                                  synced without .git and what git ignores
+#                                  (its .clusterignore, if any, says instead)
 #   cluster setup                  one-time, pde: create and authorize the hop key
 
 set -euo pipefail
@@ -230,10 +231,14 @@ cmd_rsync() {
     done
     [ -n "$host" ] || die "rsync: one argument must start with pde-fs:, pdeNN: or uc3:"
     need_session "$(bastion "$host")"
-    # A local directory that is synced says in its .clusterignore what stays.
+    # A local directory that is synced says what stays: in its .clusterignore,
+    # or else in .gitignore (its own and those below it), and .git stays too.
     for a in "$@"; do
-        if [[ $a != -* && ! $a =~ ^($HOST_RE): && -f ${a%/}/.clusterignore ]]; then
+        [[ $a != -* && ! $a =~ ^($HOST_RE): ]] || continue
+        if [ -f "${a%/}/.clusterignore" ]; then
             ignore+=(--exclude-from="${a%/}/.clusterignore")
+        elif [ -f "${a%/}/.gitignore" ]; then
+            ignore+=(--exclude=.git --filter=':- .gitignore')
         fi
     done
     rsync -e "$(sq "$SELF") ssh" "${ignore[@]}" "$@"

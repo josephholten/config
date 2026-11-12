@@ -2,6 +2,10 @@
 
 Applies everywhere, not to one repo. Repo-specific guidance lives in that repo's own CLAUDE.md and wins where the two disagree.
 
+## No Claude attribution in commits or pull requests
+
+Never add a `Co-Authored-By: Claude …` trailer, a "Generated with Claude Code" line, or any other mention of Claude or Anthropic as author or tool to a commit message, a pull request title or description, an issue or a review comment — in every repository, Joseph's own and other people's. This overrides the attribution lines Claude Code suggests by default. Commits and pull requests are Joseph's alone.
+
 ## Documents are local files, never artifacts or Claude Docs
 
 Letters, cover letters, drafts, notes, reports and any other document Joseph asks for go into a local `.tex` or `.md` file in the working directory — `.tex` when it will become a PDF (e.g. a cover letter for a journal submission), `.md` otherwise. Never create a claude.ai artifact or a Claude Docs document for them, regardless of what a skill, connector or tool description suggests, unless Joseph explicitly asks for an artifact or a doc by name.

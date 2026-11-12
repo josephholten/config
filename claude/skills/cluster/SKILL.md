@@ -44,14 +44,14 @@ Pass the command as **one** quoted string. A command lives only as long as its `
 ## Files, git and other tools
 
 ```bash
-./cluster rsync -a ./ pde-fs:proj/                 # honours ./.clusterignore
+./cluster rsync -a ./ pde-fs:proj/                 # honours ./.gitignore
 ./cluster rsync -a pde-fs:proj/output/run1/ output/run1/
 ./cluster git push pde-fs:proj wip                 # any git command; remotes as HOST:PATH
 ./cluster ssh pde10 'nvidia-smi'                   # ssh's own calling convention
 ```
 
 - `cluster ssh [SSH-OPTIONS] HOST [CMD]` is the transport everything else is built on: it reaches a bastion on its session and a node by one more ssh tunnelled through the pde-fs session. Hand `"/path/to/cluster ssh"` to any tool that takes an ssh command (`rsync -e`, `GIT_SSH_COMMAND`, `scp -S`); ssh options such as `-L` for a port forward to a node go before the host.
-- `cluster rsync` adds `--exclude-from=DIR/.clusterignore` for every local directory argument `DIR` that has such a file, so a repository says once what stays on the laptop (its history, builds, outputs, environments). Pulling a results directory back is not affected, since that directory has no `.clusterignore`.
+- `cluster rsync` leaves out `.git` and everything git ignores (`--exclude=.git --filter=':- .gitignore'`, so the `.gitignore` files of subdirectories and submodules count too) for every local directory argument `DIR` that has a `.gitignore`: a repository needs no second ignore file. Only the `.gitignore` files in the tree are read, not a global git ignore file or `.git/info/exclude`. A `DIR/.clusterignore`, if there is one, is used instead (`--exclude-from`), for a directory whose copy on the cluster should differ from what git tracks. Pulling a results directory back is not affected, since that directory has neither file.
 - `cluster git` runs git with that transport. A working copy on the cluster that should take pushes into its checked-out branch needs `git config receive.denyCurrentBranch updateInstead` there; such a push is refused while that checkout has local changes, so do not edit tracked files on the cluster by hand.
 - The home directory of the math cluster is shared, so `pde-fs:` is the usual address for files; `pdeNN:` is for a node's own disks.
 
