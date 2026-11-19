@@ -4,9 +4,9 @@
 # The laptop's SSH keys are hardware-backed and cost a touch per
 # authentication. This opens one multiplexed master per cluster (one touch
 # each) and sends everything else through it:
-#   pde  master to pde-fs; a compute node pdeNN is one more ssh tunnelled
-#        through that master, with the hop key ~/.ssh/id_ed25519_pde_hop,
-#        which the cluster accepts only from pde-fs
+#   pde  master to pde-fs; a compute node pdeNN, or ianm-chil, is one more
+#        ssh tunnelled through that master, with the hop key
+#        ~/.ssh/id_ed25519_pde_hop, which they accept only from pde-fs
 #   uc3  master to the uc3 login node; compute goes through Slurm, no hops
 #
 # Usage:
@@ -14,33 +14,43 @@
 #   cluster status [pde|uc3]       which sessions are alive, and since when
 #   cluster down [pde|uc3]         close a session (default: all)
 #   cluster run HOST [CMD]         run CMD (one string) on HOST — pdeNN,
-#                                  pde-fs or uc3; without CMD, run a bash
-#                                  script read from stdin
-#   cluster launch pdeNN [CMD]     start CMD (or a script on stdin) detached on
-#                                  a node; prints "HOST PID LOG" and returns
+#                                  ianm-chil, pde-fs or uc3; without CMD, run
+#                                  a bash script read from stdin
+#   cluster launch NODE [CMD]      start CMD (or a script on stdin) detached on
+#                                  pdeNN or ianm-chil; prints "HOST PID LOG"
+#                                  and returns
 #   cluster wait HOST ID [TIMEOUT] block until a job ends: ID is a PID on
-#                                  pdeNN, a Slurm job ID on uc3. Exits with a
-#                                  launched job's status, 124 on TIMEOUT
+#                                  pdeNN or ianm-chil, a Slurm job ID on uc3.
+#                                  Exits with a launched job's status, 124 on
+#                                  TIMEOUT
 #   cluster ssh [OPTS] HOST [CMD]  ssh to HOST over its session, with ssh's own
 #                                  calling convention: the transport for
 #                                  tools that take an ssh command
 #   cluster git ARGS...            git with that transport: remotes are
-#                                  pde-fs:PATH, pdeNN:PATH or uc3:PATH
+#                                  pde-fs:PATH, pdeNN:PATH, ianm-chil:PATH
+#                                  or uc3:PATH
 #   cluster rsync ARGS...          rsync with that transport; a local
 #                                  directory argument with a .gitignore is
 #                                  synced without .git and what git ignores
 #                                  (its .clusterignore, if any, says instead)
-#   cluster setup                  one-time, pde: create and authorize the hop key
+#   cluster setup [ianm-chil]      one-time: create the hop key and authorize
+#                                  it on the pde nodes, or on ianm-chil, which
+#                                  has its own home (that one needs a touch)
 
 set -euo pipefail
 
 BASTIONS=(pde-fs uc3)
 # On the laptop, under a name ssh never tries by itself, and named only here:
-# it is used for nothing but the hop. The cluster accepts it from pde-fs only.
+# it is used for nothing but the hop. The hosts accept it from pde-fs only.
 HOP_KEY=~/.ssh/id_ed25519_pde_hop
 PROBE_NODE=pde10
 SELF=$(realpath "$0")
-HOST_RE='pde-fs|uc3|pde[0-9]{2}'
+# Reached by the hop like a node, but outside the cluster: its own home, so
+# its own authorized_keys, and pde-fs reaches it over IPv6 rather than
+# from the IPv4 address the nodes see.
+OWN_HOME_RE='ianm-chil'
+NODE_RE="pde[0-9]{2}|$OWN_HOME_RE"
+HOST_RE="pde-fs|uc3|$NODE_RE"
 
 die() { echo "cluster: $*" >&2; exit 1; }
 
@@ -53,7 +63,7 @@ bastion() {
     case $1 in
         pde|pde-fs) echo pde-fs ;;
         uc3) echo uc3 ;;
-        *) [[ $1 =~ ^pde[0-9]{2}$ ]] && echo pde-fs || die "not a cluster host: $1" ;;
+        *) [[ $1 =~ ^($NODE_RE)$ ]] && echo pde-fs || die "not a cluster host: $1" ;;
     esac
 }
 
@@ -70,7 +80,7 @@ mux_ssh() {
         if [[ $1 =~ ^($HOST_RE)$ ]]; then host=$1; shift; break; fi
         opts+=("$1"); shift
     done
-    [ -n "$host" ] || die "ssh: no cluster host (pde-fs, pdeNN or uc3) among the arguments"
+    [ -n "$host" ] || die "ssh: no cluster host (pde-fs, pdeNN, ianm-chil or uc3) among the arguments"
     b=$(bastion "$host")
     need_session "$b"
     if [ "$host" = "$b" ]; then
@@ -154,13 +164,14 @@ cmd_ssh() {
 cmd_git() { GIT_SSH_COMMAND="$(sq "$SELF") ssh" exec git "$@"; }
 
 # Detached jobs log to $JOB_DIR/HOST-PID.log and leave their exit status in
-# HOST-PID.exit. The home directory is shared, so any node can read both.
+# HOST-PID.exit. The pde home directory is shared, so any node can read
+# both; ianm-chil keeps its own.
 JOB_DIR='~/.cluster-jobs'     # expanded on the cluster, not here
 
 cmd_launch() {
-    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: cluster launch pdeNN [CMD]"
+    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: cluster launch NODE [CMD]"
     local host=$1 job
-    [[ $host =~ ^pde[0-9]{2}$ ]] || die "launch: only on a compute node pdeNN (uc3 computes through sbatch)"
+    [[ $host =~ ^($NODE_RE)$ ]] || die "launch: only on pdeNN or ianm-chil (uc3 computes through sbatch)"
     if [ $# -eq 2 ]; then job=$2; else job=$(cat); fi
     [ -n "$job" ] || die "launch: empty command"
     # setsid makes the wrapper a process group leader, so PID is also the
@@ -229,7 +240,7 @@ cmd_rsync() {
     for a in "$@"; do
         [[ $a =~ ^($HOST_RE): ]] && { host=${BASH_REMATCH[1]}; break; }
     done
-    [ -n "$host" ] || die "rsync: one argument must start with pde-fs:, pdeNN: or uc3:"
+    [ -n "$host" ] || die "rsync: one argument must start with pde-fs:, pdeNN:, ianm-chil: or uc3:"
     need_session "$(bastion "$host")"
     # A local directory that is synced says what stays: in its .clusterignore,
     # or else in .gitignore (its own and those below it), and .git stays too.
@@ -244,14 +255,24 @@ cmd_rsync() {
     rsync -e "$(sq "$SELF") ssh" "${ignore[@]}" "$@"
 }
 
+# The public half of the hop key, created if missing.
+hop_pub() {
+    if [ ! -f "$HOP_KEY" ]; then
+        ssh-keygen -q -t ed25519 -N '' -C "hop to the pde nodes through pde-fs" -f "$HOP_KEY"
+        echo "created $HOP_KEY" >&2
+    fi
+    ssh-keygen -y -f "$HOP_KEY" | awk '{print $1, $2}'
+}
+
 cmd_setup() {
     local b=pde-fs pub
+    [ $# -le 1 ] || die "usage: cluster setup [ianm-chil]"
     alive "$b" || cmd_up "$b"
-    if [ ! -f "$HOP_KEY" ]; then
-        ssh-keygen -q -t ed25519 -N '' -C "hop to the pde nodes through $b" -f "$HOP_KEY"
-        echo "created $HOP_KEY"
+    pub=$(hop_pub)
+    if [ $# -eq 1 ]; then
+        setup_own_home "$1" "$b" "$pub"
+        return
     fi
-    pub=$(ssh-keygen -y -f "$HOP_KEY" | awk '{print $1, $2}')
     # The hop always arrives from pde-fs, so the key is only accepted from
     # the address pde-fs uses towards the nodes — useless without a session.
     mux "$b" "$b" bash -s <<EOF
@@ -268,6 +289,34 @@ else
 fi
 EOF
     echo "testing hop to $PROBE_NODE: $(cmd_run "$PROBE_NODE" hostname)"
+}
+
+# A host with its own home gets its own authorized_keys line, written over a
+# connection that takes the same route as the hop — through the pde-fs
+# master — but authenticates with Joseph's own key, hence the touch. The
+# from= address is the one that host sees in SSH_CONNECTION: for ianm-chil
+# that is pde-fs's IPv6 address, not the IPv4 one the nodes are given.
+setup_own_home() {
+    local host=$1 b=$2 pub=$3
+    [[ $host =~ ^($OWN_HOME_RE)$ ]] || die "setup: no separate setup for $host"
+    echo "authorizing the hop key on $host — touch the key" >&2
+    ssh -o ProxyCommand="ssh -S $(sock "$b") -o ControlMaster=no -W %h:%p $b" \
+        -o ControlMaster=no -o ControlPath=none \
+        -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
+        "$host" bash -s <<EOF
+set -eu
+umask 077
+src=\${SSH_CONNECTION%% *}
+[ -n "\$src" ] || { echo "no SSH_CONNECTION on $host" >&2; exit 1; }
+mkdir -p ~/.ssh
+if grep -qF '${pub#* }' ~/.ssh/authorized_keys 2>/dev/null; then
+    echo "hop key already in $host's authorized_keys"
+else
+    printf 'from="%s" %s hop from the laptop through $b\n' "\$src" '$pub' >> ~/.ssh/authorized_keys
+    echo "authorized hop key on $host, restricted to from=\$src"
+fi
+EOF
+    echo "testing hop to $host: $(cmd_run "$host" hostname)"
 }
 
 case ${1:-} in

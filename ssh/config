@@ -1,4 +1,4 @@
-Host joseph-pi pde?? pde-fs uc3
+Host joseph-pi pde?? pde-fs uc3 ianm-chil
     WarnWeakCrypto no-pq-kex
 
 Host joseph-server joseph-pi

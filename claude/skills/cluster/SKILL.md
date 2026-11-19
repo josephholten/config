@@ -1,6 +1,6 @@
 ---
 name: cluster
-description: Run computations on the KIT math cluster (pde nodes, pde-fs) or on uc3 (bwUniCluster, Slurm) without a hardware-key touch per command. Opens one long-lived SSH session per cluster that Joseph authenticates once, then runs commands, submits jobs and copies files through it. Use whenever asked to run, launch, submit, check, or fetch something "on the cluster", "on pde10" or any other pde node, "on uc3" or "on the unicluster", or when a computation is too large for the laptop.
+description: Run computations on the KIT math cluster (pde nodes, pde-fs), on ianm-chil, or on uc3 (bwUniCluster, Slurm) without a hardware-key touch per command. Opens one long-lived SSH session per cluster that Joseph authenticates once, then runs commands, submits jobs and copies files through it. Use whenever asked to run, launch, submit, check, or fetch something "on the cluster", "on pde10" or any other pde node, "on ianm-chil", "on uc3" or "on the unicluster", or when a computation is too large for the laptop.
 ---
 
 # Cluster
@@ -12,11 +12,11 @@ It keeps one multiplexed SSH session per cluster; one touch covers everything on
 | | `pde` (math cluster) | `uc3` (bwUniCluster) |
 |---|---|---|
 | Session goes to | `pde-fs`, the file server | the uc3 login node |
-| Compute | directly on a node `pdeNN`, reached through `pde-fs` | Slurm jobs submitted from the login node |
-| Hosts for `run` | `pdeNN`, `pde-fs` | `uc3` |
-| Files and git | `pde-fs:` (or `pdeNN:`) | `uc3:` |
+| Compute | directly on a node `pdeNN` or on `ianm-chil`, reached through `pde-fs` | Slurm jobs submitted from the login node |
+| Hosts for `run` | `pdeNN`, `ianm-chil`, `pde-fs` | `uc3` |
+| Files and git | `pde-fs:` (or `pdeNN:`); `ianm-chil:` for ianm-chil | `uc3:` |
 
-The two clusters share nothing — separate accounts, homes and software. If Joseph says "the cluster" without naming one and the context does not settle it, ask which.
+The two clusters share nothing — separate accounts, homes and software. `ianm-chil` is an institute machine outside the math cluster: it rides on the `pde` session, but has its own home directory, so files for it go to `ianm-chil:`, never via `pde-fs:`. If Joseph says "the cluster" without naming one and the context does not settle it, ask which.
 
 ## Opening a session
 
@@ -53,7 +53,7 @@ Pass the command as **one** quoted string. A command lives only as long as its `
 - `cluster ssh [SSH-OPTIONS] HOST [CMD]` is the transport everything else is built on: it reaches a bastion on its session and a node by one more ssh tunnelled through the pde-fs session. Hand `"/path/to/cluster ssh"` to any tool that takes an ssh command (`rsync -e`, `GIT_SSH_COMMAND`, `scp -S`); ssh options such as `-L` for a port forward to a node go before the host.
 - `cluster rsync` leaves out `.git` and everything git ignores (`--exclude=.git --filter=':- .gitignore'`, so the `.gitignore` files of subdirectories and submodules count too) for every local directory argument `DIR` that has a `.gitignore`: a repository needs no second ignore file. Only the `.gitignore` files in the tree are read, not a global git ignore file or `.git/info/exclude`. A `DIR/.clusterignore`, if there is one, is used instead (`--exclude-from`), for a directory whose copy on the cluster should differ from what git tracks. Pulling a results directory back is not affected, since that directory has neither file.
 - `cluster git` runs git with that transport. A working copy on the cluster that should take pushes into its checked-out branch needs `git config receive.denyCurrentBranch updateInstead` there; such a push is refused while that checkout has local changes, so do not edit tracked files on the cluster by hand.
-- The home directory of the math cluster is shared, so `pde-fs:` is the usual address for files; `pdeNN:` is for a node's own disks.
+- The home directory of the math cluster is shared, so `pde-fs:` is the usual address for files; `pdeNN:` is for a node's own disks. `ianm-chil` is not part of that share: address it as `ianm-chil:`.
 
 ## Long jobs: launch, then wait
 
@@ -64,7 +64,7 @@ Pass the command as **one** quoted string. A command lives only as long as its `
 ./cluster wait uc3 31415926 2h        # Slurm job ID; give up after 2h
 ```
 
-- `launch` (pde nodes only) starts the command detached and returns at once with the handle `HOST PID LOG`. Report it to Joseph. Stdout and stderr go to `LOG`, the exit status to the `.exit` file next to it; both are in the shared home, readable from any node. The job starts in `~`, so `cd` first.
+- `launch` (pde nodes and `ianm-chil` only) starts the command detached and returns at once with the handle `HOST PID LOG`. Report it to Joseph. Stdout and stderr go to `LOG`, the exit status to the `.exit` file next to it; both are in the shared home, readable from any node (on `ianm-chil`, in its own home). The job starts in `~`, so `cd` first.
 - `wait` blocks until the job ends, so call it with `run_in_background: true` and carry on — the notification arrives when the job does. On pde it prints `exited N` and exits with the job's status; on uc3 it prints the `sacct` line (exit 0 whatever the job's state — read `State`). With a `TIMEOUT` (`30m`, `2h`) it exits 124 if the job is still going.
 - If `wait` ends with neither an `exited`/`gone` line nor `sacct` output, the session dropped (suspend, network) and the job is probably still running: reopen the session and `wait` again.
 - `wait` takes any PID on a node, not just launched ones; for those it can only say the process is gone, not how it exited.
@@ -78,6 +78,12 @@ Pass the command as **one** quoted string. A command lives only as long as its `
 - The home directory is shared across all nodes and `pde-fs`, so a file copied to `pde-fs:` is on every node, and output written on one node can be read from any other.
 - Start anything long with `./cluster launch`, not a hand-rolled `nohup … &`, and follow it with `./cluster wait` (see above).
 
+## ianm-chil
+
+- Reached exactly like a pde node (`run`, `launch`, `wait`, `ssh`, `rsync`, `git`), through the `pde` session — `./cluster up pde` covers it.
+- Its home is its own: copy inputs to `ianm-chil:` and fetch results from there.
+- `cluster-load` does not cover it. It is shared like the nodes, so look before launching something heavy (`./cluster run ianm-chil 'uptime; nproc; free -g'`).
+
 ## uc3: submit to Slurm
 
 - `uc3` is a login node: edit, compile small things, submit and monitor there, but never run the computation itself on it. Compute goes through `sbatch`; do not use `srun`/`salloc` interactively, since they die with the `run` call.
@@ -86,4 +92,8 @@ Pass the command as **one** quoted string. A command lives only as long as its `
 
 ## One-time setup (pde)
 
-Already done: the hop key is `~/.ssh/id_ed25519_pde_hop` on the laptop — a plain file key under a name ssh never tries by itself, and only this script names it — and its public half is in the cluster's `authorized_keys` with `from="<pde-fs address>"`. A node therefore accepts it only for a connection that arrives through `pde-fs`, which takes a session, which takes Joseph's touch. Keep the key out of ssh-agent, or it would be offered to other hosts. `./cluster setup` recreates this (key if missing, `authorized_keys` line if missing) and tests a hop. If a `run` on a pde node fails with `Permission denied`, the key or its line is gone: ask Joseph before running setup, since it changes who can log in as him. uc3 needs no setup.
+Already done: the hop key is `~/.ssh/id_ed25519_pde_hop` on the laptop — a plain file key under a name ssh never tries by itself, and only this script names it — and its public half is in the cluster's `authorized_keys` with `from="<pde-fs address>"`. A node therefore accepts it only for a connection that arrives through `pde-fs`, which takes a session, which takes Joseph's touch. Keep the key out of ssh-agent, or it would be offered to other hosts. `./cluster setup` recreates this (key if missing, `authorized_keys` line if missing) and tests a hop.
+
+`ianm-chil` does not share that home, so it has its own `authorized_keys` line for the same key. `./cluster setup ianm-chil` writes it over a connection routed through the `pde-fs` session but authenticated with Joseph's own key, so it costs one touch. It takes the `from=` address from `SSH_CONNECTION` as ianm-chil sees it. That is pde-fs's IPv6 address (`2a00:1398:4:a0b:da5e:d3ff:fe02:ac17`), not the IPv4 `129.13.172.139` the nodes see, because pde-fs resolves ianm-chil's AAAA record first. Its line carries both.
+
+If a `run` on a pde node or on `ianm-chil` fails with `Permission denied`, the key or its line is gone: ask Joseph before running setup, since it changes who can log in as him. uc3 needs no setup.
